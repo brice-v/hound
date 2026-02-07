@@ -1,0 +1,22 @@
+- [x] Use gopacket library to read packets directly from ethernet or wifi (whichever is connected)
+- [x] Collect Hosts, Source, Destination, Ports, HTTP Traffic
+- [x] ONLY care about http information
+  - Things like:
+  - [x] Request URI
+  - [x] Query Params, Form Params
+  - [x] Request Method
+  - [x] Request Body
+  - [x] Response Type
+  - [x] Response Body
+  - [x] Source Host/port, Dest Host/port
+- [x] Use SQLite package to store all the information into a sqlite db (using mattn/go-sqlite3)
+- [x] Add tests to check it works properly with pseudo data
+- [x] Make this configurable/filterable, should be able to pass in any of the things such as port/host/src/etc. and it will only log and record data related to that
+- [x] Default inspect all ports (be smart about it, take a look at packets and if it doesnt initially look like http traffic then ignore)
+- [x] Default listen for 5 seconds (and log it)
+- [x] Make sure interface is correct and working and logged appropriately
+- [x] When using default configuration log the # of packets/info that has been captured so far
+- [x] Make the cli ux better than just flags
+- [x] Make ctrl+c graceful exit
+- [x] When run without sudo give a better error message
+- [x] Fix up all error handling, all should be logged and notified to user if they occur, can log to stderr and include cli arg for logfile
