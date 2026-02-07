@@ -127,24 +127,43 @@ func runHound(cmd *cobra.Command, args []string) error {
 	statsTicker := time.NewTicker(1 * time.Second)
 	defer statsTicker.Stop()
 
-	for {
-		select {
-		case <-sigChan:
-			fmt.Println("\nReceived interrupt signal. Shutting down gracefully...")
-			goto shutdown
+	// Main event loop - different logic for infinite vs timed mode
+	if infiniteMode {
+		// Infinite mode: only listen for signals, done, and stats
+		for {
+			select {
+			case <-sigChan:
+				fmt.Println("\nReceived interrupt signal. Shutting down gracefully...")
+				goto shutdown
 
-		case <-timer.C:
-			if !infiniteMode {
+			case <-done:
+				goto shutdown
+
+			case <-statsTicker.C:
+				if cfg.IsDefault() || cfg.Verbose || cfg.Debug {
+					printLiveStats(h)
+				}
+			}
+		}
+	} else {
+		// Timed mode: also listen for timer
+		for {
+			select {
+			case <-sigChan:
+				fmt.Println("\nReceived interrupt signal. Shutting down gracefully...")
+				goto shutdown
+
+			case <-timer.C:
 				fmt.Println("\nDuration reached. Shutting down...")
 				goto shutdown
-			}
 
-		case <-done:
-			goto shutdown
+			case <-done:
+				goto shutdown
 
-		case <-statsTicker.C:
-			if cfg.IsDefault() || cfg.Verbose || cfg.Debug {
-				printLiveStats(h)
+			case <-statsTicker.C:
+				if cfg.IsDefault() || cfg.Verbose || cfg.Debug {
+					printLiveStats(h)
+				}
 			}
 		}
 	}
