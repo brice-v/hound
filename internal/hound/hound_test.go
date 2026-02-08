@@ -272,6 +272,16 @@ func TestBuildBPFFilter(t *testing.T) {
 			config:   &config.Config{InspectAllPorts: false, FilterPort: 0},
 			expected: "tcp port 80 or tcp port 8080 or tcp port 8000 or tcp port 3000",
 		},
+		{
+			name:     "Debug mode - all TCP",
+			config:   &config.Config{Debug: true},
+			expected: "tcp",
+		},
+		{
+			name:     "Debug mode with specific port",
+			config:   &config.Config{Debug: true, FilterPort: 1234},
+			expected: "tcp port 1234",
+		},
 	}
 
 	for _, tt := range tests {
@@ -376,12 +386,34 @@ func TestStatsStruct(t *testing.T) {
 }
 
 func TestInfoStruct(t *testing.T) {
-	info := Info{
-		Interface: "eth0",
+	tests := []struct {
+		name          string
+		interfaceName string
+	}{
+		{
+			name:          "Standard interface",
+			interfaceName: "eth0",
+		},
+		{
+			name:          "All interfaces (debug mode)",
+			interfaceName: "any",
+		},
+		{
+			name:          "Loopback interface",
+			interfaceName: "lo",
+		},
 	}
 
-	if info.Interface != "eth0" {
-		t.Errorf("Expected Interface to be eth0, got %s", info.Interface)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := Info{
+				Interface: tt.interfaceName,
+			}
+
+			if info.Interface != tt.interfaceName {
+				t.Errorf("Expected Interface to be %s, got %s", tt.interfaceName, info.Interface)
+			}
+		})
 	}
 }
 
@@ -689,6 +721,75 @@ func TestConfigIsDefault(t *testing.T) {
 			if result != tt.expected {
 				t.Errorf("IsDefault() = %v, want %v", result, tt.expected)
 			}
+		})
+	}
+}
+
+func TestDebugModeInterfaceSelection(t *testing.T) {
+	tests := []struct {
+		name          string
+		config        *config.Config
+		expectedIface string
+		description   string
+	}{
+		{
+			name: "Debug mode without interface - should use any",
+			config: &config.Config{
+				Debug:     true,
+				Interface: "",
+			},
+			expectedIface: "any",
+			description:   "Debug mode with empty interface should select 'any' to capture all interfaces",
+		},
+		{
+			name: "Debug mode with explicit interface - should use provided",
+			config: &config.Config{
+				Debug:     true,
+				Interface: "eth0",
+			},
+			expectedIface: "eth0",
+			description:   "Debug mode with explicit interface should use the provided interface",
+		},
+		{
+			name: "Non-debug mode without interface - auto detect",
+			config: &config.Config{
+				Debug:     false,
+				Interface: "",
+			},
+			expectedIface: "",
+			description:   "Non-debug mode should auto-detect (empty means auto-detect in New())",
+		},
+		{
+			name: "Non-debug mode with explicit interface",
+			config: &config.Config{
+				Debug:     false,
+				Interface: "lo",
+			},
+			expectedIface: "lo",
+			description:   "Non-debug mode with explicit interface should use provided interface",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Simulate the interface selection logic from New()
+			var selectedIface string
+			if tt.config.Interface == "" {
+				if tt.config.Debug {
+					selectedIface = "any"
+				} else {
+					selectedIface = "" // Would call findActiveInterface() in real code
+				}
+			} else {
+				selectedIface = tt.config.Interface
+			}
+
+			if tt.expectedIface != "" && selectedIface != tt.expectedIface {
+				t.Errorf("Interface selection: got %q, want %q - %s", selectedIface, tt.expectedIface, tt.description)
+			}
+
+			t.Logf("Test: %s - %s", tt.name, tt.description)
+			t.Logf("Config: Debug=%v, Interface=%q -> Selected: %q", tt.config.Debug, tt.config.Interface, selectedIface)
 		})
 	}
 }

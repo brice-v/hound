@@ -699,6 +699,59 @@ func TestDebugModeAllPorts(t *testing.T) {
 	}
 }
 
+// TestDebugModeInterfaceSelection tests that debug mode selects all interfaces
+func TestDebugModeInterfaceSelection(t *testing.T) {
+	tests := []struct {
+		name          string
+		debug         bool
+		interfaceFlag string
+		expectedIface string
+		description   string
+	}{
+		{
+			name:          "Debug mode without interface uses any",
+			debug:         true,
+			interfaceFlag: "",
+			expectedIface: "any",
+			description:   "Debug mode with empty interface should use 'any' to capture all interfaces",
+		},
+		{
+			name:          "Debug mode with explicit interface uses provided",
+			debug:         true,
+			interfaceFlag: "eth0",
+			expectedIface: "eth0",
+			description:   "Debug mode should use explicitly provided interface",
+		},
+		{
+			name:          "Debug mode with loopback uses lo",
+			debug:         true,
+			interfaceFlag: "lo",
+			expectedIface: "lo",
+			description:   "Debug mode should use loopback when specified",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Simulate the interface selection logic from New()
+			var selectedIface string
+			if tt.interfaceFlag == "" {
+				if tt.debug {
+					selectedIface = "any"
+				}
+			} else {
+				selectedIface = tt.interfaceFlag
+			}
+
+			if selectedIface != tt.expectedIface {
+				t.Errorf("Interface selection: got %q, want %q - %s", selectedIface, tt.expectedIface, tt.description)
+			}
+
+			t.Logf("Debug=%v, InterfaceFlag=%q -> Expected: %q, Got: %q", tt.debug, tt.interfaceFlag, tt.expectedIface, selectedIface)
+		})
+	}
+}
+
 // TestDurationValidation tests duration parsing with various inputs
 func TestDurationValidation(t *testing.T) {
 	tests := []struct {

@@ -46,6 +46,7 @@ type Stream struct {
 	transportFlow gopacket.Flow
 	data          []byte
 	isRequest     bool
+	isResponse    bool
 	srcHost       string
 	srcPort       uint16
 	dstHost       string
@@ -66,9 +67,14 @@ type Info struct {
 func New(cfg *config.Config, db *database.DB) (*Hound, error) {
 	iface := cfg.Interface
 	if iface == "" {
-		iface = findActiveInterface()
-		if iface == "" {
-			return nil, fmt.Errorf("no active network interface found")
+		// In debug mode without explicit interface, capture from all interfaces
+		if cfg.Debug {
+			iface = "any"
+		} else {
+			iface = findActiveInterface()
+			if iface == "" {
+				return nil, fmt.Errorf("no active network interface found")
+			}
 		}
 	}
 
@@ -208,9 +214,8 @@ func (h *Hound) GetSessionID() int64 {
 func (h *Hound) processPacket(packet gopacket.Packet, streams map[string]*Stream) {
 	networkLayer := packet.NetworkLayer()
 	transportLayer := packet.TransportLayer()
-	applicationLayer := packet.ApplicationLayer()
 
-	if networkLayer == nil || transportLayer == nil || applicationLayer == nil {
+	if networkLayer == nil || transportLayer == nil {
 		return
 	}
 
@@ -233,31 +238,88 @@ func (h *Hound) processPacket(packet gopacket.Packet, streams map[string]*Stream
 		return
 	}
 
-	payload := applicationLayer.Payload()
+	// Get payload from TCP layer
+	payload := tcp.Payload
 	if len(payload) == 0 {
 		return
 	}
 
-	// Check if it looks like HTTP traffic
+	// Create stream key based on connection direction
+	streamKey := h.getStreamKey(srcHost, dstHost, srcPort, dstPort)
+
+	// Get or create stream
+	stream, exists := streams[streamKey]
+	if !exists {
+		stream = &Stream{
+			netFlow:       ipv4.NetworkFlow(),
+			transportFlow: tcp.TransportFlow(),
+			data:          make([]byte, 0),
+			srcHost:       srcHost,
+			srcPort:       srcPort,
+			dstHost:       dstHost,
+			dstPort:       dstPort,
+		}
+		streams[streamKey] = stream
+	}
+
+	// Check if this is a new HTTP message (not continuation of existing)
 	isRequest := isHTTPRequest(payload)
 	isResponse := isHTTPResponse(payload)
 
-	// Debug mode: capture non-HTTP packets
-	if !isRequest && !isResponse && h.config.Debug {
+	// If we see a new HTTP message start, process any existing data first
+	if (isRequest || isResponse) && len(stream.data) > 0 {
+		h.processStreamData(stream, streams, streamKey)
+		// Reset stream for new message
+		stream.data = make([]byte, 0)
+		stream.isRequest = isRequest
+	}
+
+	// If this looks like the start of HTTP traffic, mark the stream
+	if isRequest || isResponse {
+		stream.isRequest = isRequest
+	}
+
+	// Accumulate data
+	stream.data = append(stream.data, payload...)
+
+	// Try to process the stream if we have a complete HTTP message
+	if stream.isRequest || stream.isResponse || isRequest || isResponse {
+		h.processStreamData(stream, streams, streamKey)
+	} else if h.config.Debug {
+		// Debug mode: capture non-HTTP packets
 		atomic.AddInt64(&h.otherPackets, 1)
 		h.captureRawPacket(srcHost, dstHost, srcPort, dstPort, payload, "TCP")
+	}
+}
+
+func (h *Hound) getStreamKey(srcHost, dstHost string, srcPort, dstPort uint16) string {
+	// Normalize the key so both directions of a connection map to the same stream
+	if srcHost < dstHost || (srcHost == dstHost && srcPort < dstPort) {
+		return fmt.Sprintf("%s:%d-%s:%d", srcHost, srcPort, dstHost, dstPort)
+	}
+	return fmt.Sprintf("%s:%d-%s:%d", dstHost, dstPort, srcHost, srcPort)
+}
+
+func (h *Hound) processStreamData(stream *Stream, streams map[string]*Stream, streamKey string) {
+	if len(stream.data) == 0 {
 		return
 	}
 
-	// If inspecting all ports, only process HTTP-looking traffic
-	if h.config.InspectAllPorts && !isRequest && !isResponse {
+	data := stream.data
+
+	// Check if it looks like HTTP traffic
+	isRequest := isHTTPRequest(data)
+	isResponse := isHTTPResponse(data)
+
+	if !isRequest && !isResponse {
 		return
 	}
 
 	if isRequest {
 		atomic.AddInt64(&h.httpRequests, 1)
-		req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(payload)))
+		req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(data)))
 		if err != nil {
+			// Incomplete request, wait for more data
 			return
 		}
 
@@ -269,10 +331,10 @@ func (h *Hound) processPacket(packet gopacket.Packet, streams map[string]*Stream
 
 		request := &database.HTTPRequest{
 			Timestamp:     time.Now(),
-			SrcHost:       srcHost,
-			SrcPort:       srcPort,
-			DstHost:       dstHost,
-			DstPort:       dstPort,
+			SrcHost:       stream.srcHost,
+			SrcPort:       stream.srcPort,
+			DstHost:       stream.dstHost,
+			DstPort:       stream.dstPort,
 			Method:        req.Method,
 			RequestURI:    req.URL.Path,
 			QueryParams:   req.URL.RawQuery,
@@ -295,16 +357,16 @@ func (h *Hound) processPacket(packet gopacket.Packet, streams map[string]*Stream
 		}
 
 		if _, err := h.db.SaveHTTPRequest(request); err != nil {
-			// Log error but don't stop processing
+			log.Printf("ERROR: Failed to save HTTP request: %v", err)
 		}
 
 		// Also save to legacy table for backward compatibility
 		packet := &database.HTTPPacket{
 			Timestamp:   request.Timestamp,
-			SrcHost:     srcHost,
-			SrcPort:     srcPort,
-			DstHost:     dstHost,
-			DstPort:     dstPort,
+			SrcHost:     stream.srcHost,
+			SrcPort:     stream.srcPort,
+			DstHost:     stream.dstHost,
+			DstPort:     stream.dstPort,
 			Method:      req.Method,
 			RequestURI:  req.URL.Path,
 			QueryParams: req.URL.RawQuery,
@@ -313,10 +375,14 @@ func (h *Hound) processPacket(packet gopacket.Packet, streams map[string]*Stream
 		}
 		h.db.SaveHTTPPacket(packet)
 
+		// Clear processed data from stream
+		stream.data = make([]byte, 0)
+
 	} else if isResponse {
 		atomic.AddInt64(&h.httpResponses, 1)
-		resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(payload)), nil)
+		resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(data)), nil)
 		if err != nil {
+			// Incomplete response, wait for more data
 			return
 		}
 
@@ -328,10 +394,10 @@ func (h *Hound) processPacket(packet gopacket.Packet, streams map[string]*Stream
 
 		response := &database.HTTPResponse{
 			Timestamp:     time.Now(),
-			SrcHost:       srcHost,
-			SrcPort:       srcPort,
-			DstHost:       dstHost,
-			DstPort:       dstPort,
+			SrcHost:       stream.srcHost,
+			SrcPort:       stream.srcPort,
+			DstHost:       stream.dstHost,
+			DstPort:       stream.dstPort,
 			StatusCode:    resp.StatusCode,
 			Status:        resp.Status,
 			Headers:       headers,
@@ -353,20 +419,23 @@ func (h *Hound) processPacket(packet gopacket.Packet, streams map[string]*Stream
 		}
 
 		if _, err := h.db.SaveHTTPResponse(response); err != nil {
-			// Log error but don't stop processing
+			log.Printf("ERROR: Failed to save HTTP response: %v", err)
 		}
 
 		// Also save to legacy table for backward compatibility
 		packet := &database.HTTPPacket{
 			Timestamp:    response.Timestamp,
-			SrcHost:      srcHost,
-			SrcPort:      srcPort,
-			DstHost:      dstHost,
-			DstPort:      dstPort,
+			SrcHost:      stream.srcHost,
+			SrcPort:      stream.srcPort,
+			DstHost:      stream.dstHost,
+			DstPort:      stream.dstPort,
 			ResponseType: resp.Header.Get("Content-Type"),
 			ResponseBody: response.Body,
 		}
 		h.db.SaveHTTPPacket(packet)
+
+		// Clear processed data from stream
+		stream.data = make([]byte, 0)
 	}
 }
 

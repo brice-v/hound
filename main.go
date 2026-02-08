@@ -181,7 +181,11 @@ func printStartupInfo(h *hound.Hound) {
 	fmt.Println()
 
 	info := h.GetInfo()
-	color.White("Interface:     %s", info.Interface)
+	if info.Interface == "any" {
+		color.White("Interface:     All interfaces (debug mode)")
+	} else {
+		color.White("Interface:     %s", info.Interface)
+	}
 	color.White("Database:      %s", cfg.DBPath)
 
 	if cfg.Debug && !durationExplicitlySet {
